@@ -1,6 +1,6 @@
 //! Nominal identities and checked call sites for the opt-in Roblox namespace.
 //! Unlike EngineHandle, these objects cross the native Luau boundary directly.
-use super::api::{embedded, Access, Class, Member};
+use super::api::{embedded, Access, Api, Class, Member, TypeRef};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -13,6 +13,36 @@ impl std::fmt::Debug for NativeType {
     }
 }
 
+pub(crate) const PHYSICAL_FIELDS: [&str; 6] = [
+    "Density",
+    "Friction",
+    "Elasticity",
+    "FrictionWeight",
+    "ElasticityWeight",
+    "AcousticAbsorption",
+];
+pub(crate) const PHYSICAL_ARITIES: [usize; 3] = [3, 5, 6];
+
+fn references(m: &Member) -> impl Iterator<Item = &TypeRef> {
+    m.parameters
+        .iter()
+        .map(|p| &p.ty)
+        .chain(&m.returns)
+        .chain(&m.value_type)
+}
+
+pub(crate) fn has_physical_properties(api: &Api) -> bool {
+    api.class("PhysicalProperties").is_none()
+        && api
+            .classes
+            .iter()
+            .flat_map(|c| &c.members)
+            .flat_map(references)
+            .any(|ty| {
+                ty.category == "DataType" && ty.name.trim_end_matches('?') == "PhysicalProperties"
+            })
+}
+
 fn names() -> &'static [&'static str] {
     static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
     NAMES.get_or_init(|| {
@@ -20,13 +50,7 @@ fn names() -> &'static [&'static str] {
         for c in &embedded().classes {
             names.insert(c.name.as_str());
             for m in &c.members {
-                for ty in m
-                    .parameters
-                    .iter()
-                    .map(|p| &p.ty)
-                    .chain(&m.returns)
-                    .chain(&m.value_type)
-                {
+                for ty in references(m) {
                     if let super::signature::Form::Native(name) = ty.form() {
                         names.insert(name);
                     }
@@ -38,6 +62,13 @@ fn names() -> &'static [&'static str] {
 }
 
 impl NativeType {
+    pub(crate) fn physical_properties() -> Option<Self> {
+        static TY: OnceLock<Option<NativeType>> = OnceLock::new();
+        *TY.get_or_init(|| {
+            Self::named("PhysicalProperties").filter(|_| has_physical_properties(embedded()))
+        })
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         names().binary_search(&name).ok().map(|i| Self(i as u32))
     }
@@ -88,6 +119,8 @@ pub(crate) enum Op {
     Game,
     GetService(NativeType),
     New(NativeType),
+    PhysicalProperties,
+    PhysicalField(&'static str),
     NewIn(NativeType),
     CloneIn,
     Cast(NativeType),

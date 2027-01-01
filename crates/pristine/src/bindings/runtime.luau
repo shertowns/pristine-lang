@@ -196,6 +196,9 @@ local nativeApi: any = (function()
     end
     return {
         game = function(): any return fromNative("@DataModel", nativeGame()) end,
+        physicalProperties = function(...: any): any
+            return fromNative("@PhysicalProperties", geometryTypes().PhysicalProperties.new(...))
+        end,
         new = function(class: string): any
             return fromNative("@" .. class, nativeNew(class))
         end,

@@ -28,7 +28,7 @@ fn analyze_source(name: &str, source: &str, roblox: bool) -> (bool, String) {
         // Analyze the exact deployed bytes. Fake local declarations cause
         // LocalUnused warnings and move every subsequent diagnostic.
         let config = serde_json::json!({"globals":[
-            "game", "task", "warn", "require", "Instance", "Enum", "Random", "RaycastParams", "OverlapParams", "TweenInfo",
+            "game", "task", "warn", "require", "Instance", "Enum", "Random", "RaycastParams", "OverlapParams", "TweenInfo", "PhysicalProperties",
             "Color3", "Vector2", "Vector3", "CFrame", "UDim", "UDim2", "Font", "NumberSequence", "NumberSequenceKeypoint",
         ]});
         fs::write(dir.path().join(".luaurc"), config.to_string()).unwrap();

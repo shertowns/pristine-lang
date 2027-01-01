@@ -111,6 +111,15 @@ impl Emitter<'_> {
                 unreachable!()
             }
             NativeOp::New(class) => format!("engine.native.new({})", quote(class.name())),
+            NativeOp::PhysicalProperties => {
+                let joined = (0..args.len()).map(arg).collect::<Vec<_>>().join(", ");
+                format!("engine.native.physicalProperties({joined})")
+            }
+            NativeOp::PhysicalField(field) => format!(
+                "engine.native.read({}, {}, \":number\")",
+                values[0],
+                quote(field)
+            ),
             NativeOp::NewIn(class) => format!(
                 "engine.native.newIn({}, {})",
                 values[0],

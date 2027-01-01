@@ -2,7 +2,7 @@
 //! objects are distinct from the restricted handles used by Engine.*.
 use super::*;
 use bindings::api::{Access as Mode, Kind, Member, TypeRef};
-use bindings::native::{NativeType, Op as NativeOp, Slot};
+use bindings::native::{NativeType, Op as NativeOp, Slot, PHYSICAL_ARITIES, PHYSICAL_FIELDS};
 use bindings::signature::{service_realm, studio_access, Callback};
 use packages::Realm;
 
@@ -311,6 +311,39 @@ impl Checker {
                 effects.insert(Effect::Reads);
                 (NativeOp::Game, Type::Roblox(native("DataModel", span)?))
             }
+            ("physicalProperties", args) => {
+                let ty = NativeType::physical_properties().ok_or_else(|| {
+                    error(
+                        "E0231",
+                        span,
+                        "Roblox API dump has no PhysicalProperties datatype",
+                    )
+                })?;
+                match args.len() {
+                    1 => {
+                        let material = spatial::Kind::enum_family("Material").ok_or_else(|| {
+                            error("E0231", span, "Roblox API dump has no Enum.Material")
+                        })?;
+                        self.arguments(args, &[Type::Spatial(material)], locals, span)?;
+                    }
+                    n if PHYSICAL_ARITIES.contains(&n) => {
+                        self.arguments(
+                            args,
+                            &[Type::Number; PHYSICAL_FIELDS.len()][..n],
+                            locals,
+                            span,
+                        )?;
+                    }
+                    _ => {
+                        return Err(error(
+                            "E0205",
+                            span,
+                            "Roblox.physicalProperties expects Enum.Material or 3, 5 or 6 numbers",
+                        ))
+                    }
+                }
+                (NativeOp::PhysicalProperties, Type::Roblox(ty))
+            }
             ("callback", [handler]) => {
                 // Function parameters in Studio's dump have no declared
                 // signature. Preserve nils and arity in both directions.
@@ -338,8 +371,6 @@ impl Checker {
                     text: text.clone(),
                     span: key.span,
                 };
-                let slot = Slot::lookup(receiver, text)
-                    .ok_or_else(|| expected(receiver, &name, "unknown Roblox member"))?;
                 let mode = match op {
                     "read" => Mode::Read,
                     "write" => Mode::Write,
@@ -351,6 +382,11 @@ impl Checker {
                 // Discard the literal. The emitted operation carries the checked
                 // slot, even for names that are not source identifiers.
                 args.remove(1);
+                if Some(receiver) == NativeType::physical_properties() {
+                    return self.physical_field(receiver, &name, mode, &args[1..], locals);
+                }
+                let slot = Slot::lookup(receiver, &name.text)
+                    .ok_or_else(|| expected(receiver, &name, "unknown Roblox member"))?;
                 return self.native_access(receiver, &name, slot, mode, &mut args[1..], locals);
             }
             ("newIn", [owner, class]) => {
@@ -520,7 +556,9 @@ impl Checker {
         // already been checked, including any calls used to produce them.
         if !matches!(result.0, NativeOp::Unbox | NativeOp::Pack(_)) {
             let context = match result.0 {
-                NativeOp::Cast(_) | NativeOp::FromHandle => Context::Frame,
+                NativeOp::Cast(_) | NativeOp::FromHandle | NativeOp::PhysicalProperties => {
+                    Context::Frame
+                }
                 _ => Context::NoYield,
             };
             self.native_charge(context, effects, authority, locals, span)?;
@@ -538,6 +576,9 @@ impl Checker {
         self.uses_native = true;
         let is_call = args.is_some();
         let args = args.map(Vec::as_mut_slice).unwrap_or_default();
+        if !is_call && Some(receiver) == NativeType::physical_properties() {
+            return self.physical_field(receiver, name, Mode::Read, args, locals);
+        }
         if matches!(receiver.name(), "Array" | "Tuple" | "Map" | "Dictionary") && is_call {
             return self.native_collection(receiver, name, args, locals);
         }
@@ -616,6 +657,38 @@ impl Checker {
             return Err(expected(receiver, name, "unknown Roblox member"));
         };
         self.native_access(receiver, name, slot, mode, args, locals)
+    }
+
+    fn physical_field(
+        &mut self,
+        receiver: NativeType,
+        name: &Name,
+        mode: Mode,
+        args: &[Expr],
+        locals: &Locals,
+    ) -> Result<(NativeOp, Type)> {
+        let field = PHYSICAL_FIELDS
+            .into_iter()
+            .find(|field| *field == name.text)
+            .ok_or_else(|| expected(receiver, name, "unknown Roblox member"))?;
+        if mode != Mode::Read {
+            return Err(expected(receiver, name, "ReadOnly property"));
+        }
+        if !args.is_empty() {
+            return Err(expected(
+                receiver,
+                name,
+                "property getter expects no arguments",
+            ));
+        }
+        self.native_charge(
+            Context::Frame,
+            Effects::from([Effect::Reads, Effect::Io("roblox")]),
+            Effects::new(),
+            locals,
+            name.span,
+        )?;
+        Ok((NativeOp::PhysicalField(field), Type::Number))
     }
 
     fn native_access(

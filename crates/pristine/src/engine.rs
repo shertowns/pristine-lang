@@ -511,7 +511,7 @@ pub(crate) fn emit_runtime(
         // Linked Roblox builds bind engine globals directly so Luau keeps safeenv fastcalls.
         // Standalone Lune/Module targets load datatypes from @lune/roblox or the host environment.
         code.push_str(if linked {
-            "local function geometryTypes(): any return { Color3 = Color3, Vector2 = Vector2, Vector3 = Vector3, CFrame = CFrame, UDim = UDim, UDim2 = UDim2, Font = Font, Enum = Enum, NumberSequenceKeypoint = NumberSequenceKeypoint, NumberSequence = NumberSequence, RaycastParams = RaycastParams, OverlapParams = OverlapParams, TweenInfo = TweenInfo } end\n"
+            "local function geometryTypes(): any return { Color3 = Color3, Vector2 = Vector2, Vector3 = Vector3, CFrame = CFrame, UDim = UDim, UDim2 = UDim2, Font = Font, Enum = Enum, NumberSequenceKeypoint = NumberSequenceKeypoint, NumberSequence = NumberSequence, RaycastParams = RaycastParams, OverlapParams = OverlapParams, TweenInfo = TweenInfo, PhysicalProperties = PhysicalProperties } end\n"
         } else if matches!(target, EmitTarget::Module) {
             "local function geometryTypes(): any return getfenv() end\n"
         } else {

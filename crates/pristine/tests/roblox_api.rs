@@ -282,6 +282,124 @@ fn typed_native_calls_and_connections_run_in_strict_luau() {
 }
 
 #[test]
+fn physical_properties_reject_invalid_construction_and_access() {
+    for (args, reason) in [
+        ("", "E0205"),
+        ("0.5", "E0201"),
+        ("Enum.Font.Gotham", "E0201"),
+        ("1, 0", "E0205"),
+        ("1, 0, true", "E0201"),
+        ("1, 0, 0, 1", "E0205"),
+        ("1, 0, 0, 1, 1, 0, 0", "E0205"),
+    ] {
+        let src = format!("fn f() uses io(roblox) {{ let _ = Roblox.physicalProperties({args}) }}");
+        assert_eq!(compile(&src).err().expect(&src).code, reason, "{src}");
+    }
+    for (body, reason) in [
+        ("p.friction", "unknown Roblox member"),
+        ("p.Friction()", "unknown Roblox member"),
+        ("p.setFriction(0)", "unknown Roblox member"),
+        ("Roblox.write(p, \"Friction\", 0)", "ReadOnly"),
+        ("Roblox.read(p, \"Friction\", 0)", "no arguments"),
+        ("Roblox.new(\"PhysicalProperties\")", "unknown Roblox class"),
+    ] {
+        let src = format!("fn f(p: Roblox.PhysicalProperties) uses reads, writes, io(roblox) {{ let _ = {body} }}");
+        let error = compile(&src).err().expect(&src);
+        assert!(error.message.contains(reason), "{src}: {error:?}");
+    }
+    for src in [
+        "fn f() { let _ = Roblox.physicalProperties(1, 0.5, 0) }",
+        "fn f(p: Roblox.PhysicalProperties) uses io(roblox) { let _ = p.Density }",
+        "fn f(p: Roblox.PhysicalProperties) uses reads { let _ = Roblox.read(p, \"Density\") }",
+    ] {
+        assert_eq!(compile(src).err().expect(src).code, "E0222", "{src}");
+    }
+}
+
+#[test]
+fn physical_properties_inspect_as_native_datatype_operations() {
+    assert!(NativeType::named("PhysicalProperties")
+        .unwrap()
+        .class()
+        .is_none());
+    let dir = tempfile::tempdir().unwrap();
+    let inspect = |member, mode| {
+        support::cli_in(
+            dir.path(),
+            &["bindings", "inspect", "PhysicalProperties", member, mode],
+        )
+    };
+    let ctor: Value = serde_json::from_str(&support::assert_ok(inspect("new", "call"))).unwrap();
+    assert_eq!(ctor["origin"], "native_datatype");
+    assert_eq!(ctor["reviewed"], false);
+    assert_eq!(ctor["native"]["name"], "Roblox.physicalProperties");
+    assert_eq!(
+        ctor["native"]["returns"],
+        json!(["Roblox.PhysicalProperties"])
+    );
+    assert_eq!(ctor["native"]["effects"], json!(["io(roblox)"]));
+    assert_eq!(ctor["overloads"][0]["arguments"], json!(["Enum.Material"]));
+    for (i, n) in [3, 5, 6].into_iter().enumerate() {
+        assert_eq!(
+            ctor["overloads"][i + 1]["arguments"],
+            json!(vec!["number"; n])
+        );
+    }
+    let field: Value =
+        serde_json::from_str(&support::assert_ok(inspect("Friction", "read"))).unwrap();
+    assert_eq!(field["read_only"], true);
+    assert_eq!(field["native"]["returns"], json!(["number"]));
+    assert_eq!(field["native"]["effects"], json!(["reads", "io(roblox)"]));
+    assert!(!inspect("Friction", "write").status.success());
+    assert!(!inspect("Missing", "read").status.success());
+}
+
+#[test]
+fn lune_round_trips_physical_properties_on_native_parts() {
+    let source = r#"test "part override" {
+    let part = Roblox.new("Part")
+    let material = Roblox.physicalProperties(Enum.Material.Neon)
+    let basic = Roblox.physicalProperties(material.Density, 0.25, 0.5)
+    let weighted = Roblox.physicalProperties(basic.Density, basic.Friction, basic.Elasticity, 3, 4)
+    let custom = Roblox.physicalProperties(
+        weighted.Density, weighted.Friction, weighted.Elasticity,
+        weighted.FrictionWeight, weighted.ElasticityWeight, 0.125
+    )
+    part.setCustomPhysicalProperties(Some(custom))
+    match part.CustomPhysicalProperties {
+        Some(saved) => {
+            assert saved.Density == material.Density
+            assert Roblox.read(saved, "Friction") == 0.25
+            assert saved.Elasticity == 0.5
+            assert saved.FrictionWeight == 3
+            assert saved.ElasticityWeight == 4
+            assert saved.AcousticAbsorption == 0.125
+        },
+        None => { assert false }
+    }
+    part.setCustomPhysicalProperties(None)
+    assert match part.CustomPhysicalProperties { None => true, Some(_) => false }
+    part.Destroy()
+}"#;
+    let dir = support::temp_project(
+        "[crate]\nname='physics'\nversion='1.0.0'\nrealm='shared'\ncapabilities=['reads','writes','roblox']\n",
+        source,
+    );
+    let module = compile_input(dir.path()).ok().unwrap();
+    for opts in [EmitOptions::default(), EmitOptions::release()] {
+        let code = module.emit_with_options(EmitTarget::Tests, opts).unwrap();
+        luau_analyze::check_clean("physical_properties", &code);
+        let mut args = vec!["--backend", "lune", "--root-only", "--json=v1"];
+        if opts.release {
+            args.push("--release");
+        }
+        let out = support::assert_ok(support::cli("test", dir.path(), &args));
+        let report: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(report["result"]["passed"], 1, "{report}");
+    }
+}
+
+#[test]
 fn lune_initializes_assembly_velocities_on_new_base_parts() {
     let source = r#"test "borrowed part" {
     let created = Engine.create("Part", Engine.workspace())
@@ -696,6 +814,19 @@ fn an_installed_compiler_selects_one_complete_snapshot_for_every_index() {
         serde_json::from_str(&support::assert_ok(run(&["bindings", "stats"]))).unwrap();
     assert_eq!(stats["build"], "local");
     assert_eq!(stats["classes"], 3);
+    assert!(
+        !run(&["bindings", "inspect", "PhysicalProperties", "new", "call"])
+            .status
+            .success()
+    );
+    fs::write(
+        path.join("physics.pr"),
+        "fn f() uses io(roblox) { let _ = Roblox.physicalProperties(1, 0, 0) }",
+    )
+    .unwrap();
+    let missing = run(&["check", "physics.pr"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no PhysicalProperties datatype"));
     let query: Value = serde_json::from_str(&support::assert_ok(support::cli_in(
         path,
         &[
